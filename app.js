@@ -8078,6 +8078,130 @@ function hexToRgba(hex, alpha) {
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+// ===== PNG export without alpha channel =====
+// App Store Connect rejects screenshots that have an alpha channel, and
+// canvas.toDataURL('image/png') always writes RGBA (even when every pixel is
+// opaque). Encode a plain 8-bit RGB PNG instead, using the browser's own
+// zlib compressor (CompressionStream 'deflate' produces the zlib format PNG needs).
+const PNG_CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        table[n] = c >>> 0;
+    }
+    return table;
+})();
+
+function pngCrc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = PNG_CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+    const chunk = new Uint8Array(12 + data.length);
+    const view = new DataView(chunk.buffer);
+    view.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) chunk[4 + i] = type.charCodeAt(i);
+    chunk.set(data, 8);
+    view.setUint32(8 + data.length, pngCrc32(chunk.subarray(4, 8 + data.length)));
+    return chunk;
+}
+
+// Opaque RGB scanlines with a per-row PNG filter (None/Sub/Up/Average/Paeth,
+// picked by the usual minimum-sum heuristic) for compact files.
+function buildPngScanlines(rgba, width, height) {
+    const stride = width * 3;
+    const out = new Uint8Array((stride + 1) * height);
+    let prev = new Uint8Array(stride);
+    let cur = new Uint8Array(stride);
+    const candidates = Array.from({ length: 5 }, () => new Uint8Array(stride));
+    for (let y = 0; y < height; y++) {
+        // Flatten onto black in case any pixel isn't fully opaque
+        for (let x = 0, s = y * width * 4, d = 0; x < width; x++, s += 4, d += 3) {
+            const a = rgba[s + 3];
+            if (a === 255) {
+                cur[d] = rgba[s]; cur[d + 1] = rgba[s + 1]; cur[d + 2] = rgba[s + 2];
+            } else {
+                cur[d] = (rgba[s] * a + 127) / 255; cur[d + 1] = (rgba[s + 1] * a + 127) / 255; cur[d + 2] = (rgba[s + 2] * a + 127) / 255;
+            }
+        }
+        let best = 0, bestSum = Infinity;
+        for (let f = 0; f < 5; f++) {
+            const c = candidates[f];
+            let sum = 0;
+            for (let i = 0; i < stride; i++) {
+                const left = i >= 3 ? cur[i - 3] : 0;
+                const up = prev[i];
+                const upLeft = i >= 3 ? prev[i - 3] : 0;
+                let pred;
+                if (f === 0) pred = 0;
+                else if (f === 1) pred = left;
+                else if (f === 2) pred = up;
+                else if (f === 3) pred = (left + up) >> 1;
+                else {
+                    const p = left + up - upLeft;
+                    const pa = Math.abs(p - left), pb = Math.abs(p - up), pc = Math.abs(p - upLeft);
+                    pred = (pa <= pb && pa <= pc) ? left : (pb <= pc ? up : upLeft);
+                }
+                const v = (cur[i] - pred) & 0xff;
+                c[i] = v;
+                sum += v < 128 ? v : 256 - v;
+                if (sum >= bestSum) break;
+            }
+            if (sum < bestSum) { bestSum = sum; best = f; }
+        }
+        const rowStart = y * (stride + 1);
+        out[rowStart] = best;
+        out.set(candidates[best], rowStart + 1);
+        [prev, cur] = [cur, prev];
+    }
+    return out;
+}
+
+async function encodeOpaquePng(sourceCanvas) {
+    const { width, height } = sourceCanvas;
+    const rgba = sourceCanvas.getContext('2d').getImageData(0, 0, width, height).data;
+    const raw = buildPngScanlines(rgba, width, height);
+    const compressed = new Uint8Array(await new Response(
+        new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))
+    ).arrayBuffer());
+
+    const ihdr = new Uint8Array(13);
+    const view = new DataView(ihdr.buffer);
+    view.setUint32(0, width);
+    view.setUint32(4, height);
+    ihdr[8] = 8;  // bit depth
+    ihdr[9] = 2;  // colour type 2 = RGB, no alpha
+    // compression, filter and interlace methods stay 0
+
+    const parts = [
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', compressed),
+        pngChunk('IEND', new Uint8Array(0))
+    ];
+    const png = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let offset = 0;
+    for (const p of parts) { png.set(p, offset); offset += p.length; }
+    return png;
+}
+
+// PNG bytes for export: RGB without alpha where supported, else the
+// browser's default encoder (older browsers without CompressionStream)
+async function canvasToExportPng(sourceCanvas) {
+    if (typeof CompressionStream === 'function') {
+        try {
+            return await encodeOpaquePng(sourceCanvas);
+        } catch (e) {
+            console.warn('RGB PNG encoding failed, falling back to canvas PNG:', e);
+        }
+    }
+    const blob = await new Promise(resolve => sourceCanvas.toBlob(resolve, 'image/png'));
+    return new Uint8Array(await blob.arrayBuffer());
+}
+
 async function exportCurrent() {
     if (state.screenshots.length === 0) {
         await showAppAlert('Please upload a screenshot first', 'info');
@@ -8087,10 +8211,12 @@ async function exportCurrent() {
     // Ensure canvas is up-to-date (especially important for 3D mode)
     updateCanvas();
 
+    const png = await canvasToExportPng(canvas);
     const link = document.createElement('a');
     link.download = `screenshot-${state.selectedIndex + 1}.png`;
-    link.href = canvas.toDataURL('image/png');
+    link.href = URL.createObjectURL(new Blob([png], { type: 'image/png' }));
     link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 async function exportAll() {
@@ -8170,11 +8296,8 @@ async function exportAllForLanguage(lang) {
 
         await new Promise(resolve => setTimeout(resolve, 100));
 
-        // Get canvas data as base64, strip the data URL prefix
-        const dataUrl = canvas.toDataURL('image/png');
-        const base64Data = dataUrl.replace(/^data:image\/png;base64,/, '');
-
-        zip.file(`screenshot-${i + 1}.png`, base64Data, { base64: true });
+        // RGB PNG without alpha channel (App Store Connect requirement)
+        zip.file(`screenshot-${i + 1}.png`, await canvasToExportPng(canvas));
     }
 
     // Restore original settings
@@ -8242,12 +8365,8 @@ async function exportAllLanguages() {
 
             await new Promise(resolve => setTimeout(resolve, 100));
 
-            // Get canvas data as base64, strip the data URL prefix
-            const dataUrl = canvas.toDataURL('image/png');
-            const base64Data = dataUrl.replace(/^data:image\/png;base64,/, '');
-
-            // Use language code as folder name
-            zip.file(`${lang}/screenshot-${i + 1}.png`, base64Data, { base64: true });
+            // Use language code as folder name; RGB PNG without alpha channel
+            zip.file(`${lang}/screenshot-${i + 1}.png`, await canvasToExportPng(canvas));
         }
     }
 
