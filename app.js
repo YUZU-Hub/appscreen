@@ -1249,8 +1249,27 @@ const deviceDimensions = {
     'web-og': { width: 1200, height: 630 },
     'web-twitter': { width: 1200, height: 675 },
     'web-hero': { width: 1920, height: 1080 },
-    'web-feature': { width: 1024, height: 500 }
+    'web-feature': { width: 1024, height: 500 },
+    // Apple Watch (App Store Connect screenshot sizes)
+    'watch-ultra-3': { width: 422, height: 514 },
+    'watch-ultra': { width: 410, height: 502 },
+    'watch-series-10': { width: 416, height: 496 },
+    'watch-series-7': { width: 396, height: 484 },
+    'watch-series-4': { width: 368, height: 448 },
+    'watch-series-3': { width: 312, height: 390 }
 };
+
+// Native Apple Watch screen sizes (all case sizes), used to recognise
+// watch screenshots on upload. Aspect ratio alone would call them iPad.
+const WATCH_SCREEN_SIZES = new Set([
+    '272x340', '312x390', '324x394', '368x448', '352x430', '396x484',
+    '374x446', '416x496', '410x502', '422x514'
+]);
+
+function detectDeviceType(width, height) {
+    if (WATCH_SCREEN_SIZES.has(`${width}x${height}`)) return 'Watch';
+    return width / height > 0.6 ? 'iPad' : 'iPhone';
+}
 
 // DOM elements
 const canvas = document.getElementById('preview-canvas');
@@ -2215,6 +2234,7 @@ function syncUIWithState() {
 
     // Frame/Border
     document.getElementById('frame-toggle').classList.toggle('active', ss.frame.enabled);
+    updateBezelUI(ss);
     document.getElementById('frame-color').value = ss.frame.color;
     document.getElementById('frame-color-hex').value = ss.frame.color;
     document.getElementById('frame-width').value = ss.frame.width;
@@ -3840,6 +3860,46 @@ function setupEventListeners() {
             alert('Import failed: ' + e.message);
         }
         importInput.value = '';
+    });
+
+    // Device bezel (PNG with transparent screen)
+    const bezelInput = document.getElementById('bezel-input');
+    document.getElementById('bezel-upload-btn').addEventListener('click', () => bezelInput.click());
+    bezelInput.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        try {
+            const src = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error);
+                reader.readAsDataURL(file);
+            });
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+                img.onload = resolve;
+                img.onerror = () => reject(new Error('Could not read the image.'));
+                img.src = src;
+            });
+            if (!detectBezelScreen(img)) {
+                alert('No transparent screen area found in the middle of this image.\n\n' +
+                    'Use a PNG where the screen (and the background) is transparent, ' +
+                    'e.g. an export with the screen layer hidden.');
+                return;
+            }
+            setScreenshotSetting('bezel', { src, name: file.name });
+            updateBezelUI(getScreenshotSettings());
+            updateCanvas();
+        } catch (err) {
+            console.error('Bezel upload failed:', err);
+            alert('Bezel upload failed: ' + err.message);
+        }
+    });
+    document.getElementById('bezel-remove-btn').addEventListener('click', () => {
+        setScreenshotSetting('bezel', null);
+        updateBezelUI(getScreenshotSettings());
+        updateCanvas();
     });
 
     // Apply style to all modal buttons
@@ -6051,12 +6111,8 @@ async function processDesktopImageFile(fileData) {
     return new Promise((resolve) => {
         const img = new Image();
         img.onload = async () => {
-            // Detect device type based on aspect ratio
-            const ratio = img.width / img.height;
-            let deviceType = 'iPhone';
-            if (ratio > 0.6) {
-                deviceType = 'iPad';
-            }
+            // Detect device type (watch by exact screen size, else aspect ratio)
+            const deviceType = detectDeviceType(img.width, img.height);
 
             // Detect language from filename
             const detectedLang = detectLanguageFromFilename(fileData.name);
@@ -6116,12 +6172,8 @@ async function processImageFile(file) {
         reader.onload = async (e) => {
             const img = new Image();
             img.onload = async () => {
-                // Detect device type based on aspect ratio
-                const ratio = img.width / img.height;
-                let deviceType = 'iPhone';
-                if (ratio > 0.6) {
-                    deviceType = 'iPad';
-                }
+                // Detect device type (watch by exact screen size, else aspect ratio)
+                const deviceType = detectDeviceType(img.width, img.height);
 
                 // Detect language from filename
                 const detectedLang = detectLanguageFromFilename(file.name);
@@ -7182,8 +7234,173 @@ function drawNoiseToContext(context, dims, intensity) {
     context.putImageData(imageData, 0, 0);
 }
 
+// ===== Device bezels (PNG with transparent screen) =====
+// Stored per screenshot as settings.bezel = { src, name } (plain data, so it
+// persists and copies like every other setting). Decoded images and the
+// detected screen rectangle are cached at runtime by src.
+const bezelCache = new Map(); // src -> { img, screen, ready, error }
+
+function getBezel(src) {
+    if (!src) return null;
+    let entry = bezelCache.get(src);
+    if (!entry) {
+        entry = { img: new Image(), screen: null, ready: false, error: false };
+        bezelCache.set(src, entry);
+        entry.img.onload = () => {
+            entry.screen = detectBezelScreen(entry.img);
+            entry.ready = !!entry.screen;
+            entry.error = !entry.screen;
+            updateCanvas();
+        };
+        entry.img.onerror = () => { entry.error = true; };
+        entry.img.src = src;
+    }
+    return entry;
+}
+
+// Find the transparent screen area: flood fill from the image centre across
+// pixels with alpha < 128. Returns its bounding box plus a mask of the exact
+// screen shape, because on bezels with thin, strongly rounded cases (e.g.
+// Apple Watch Series) the corners of the bounding box lie outside the case.
+function detectBezelScreen(img) {
+    const w = img.naturalWidth, h = img.naturalHeight;
+    if (!w || !h) return null;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(img, 0, 0);
+    const alpha = cx.getImageData(0, 0, w, h).data;
+    const isHole = (i) => alpha[i * 4 + 3] < 128;
+
+    const start = Math.floor(h / 2) * w + Math.floor(w / 2);
+    if (!isHole(start)) return null;
+
+    const seen = new Uint8Array(w * h);
+    const stack = [start];
+    seen[start] = 1;
+    let minX = w, minY = h, maxX = 0, maxY = 0, count = 0;
+    while (stack.length) {
+        const i = stack.pop();
+        const x = i % w, y = (i - x) / w;
+        count++;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        // Reaching the border means the "screen" is really the background
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) return null;
+        for (const n of [i - 1, i + 1, i - w, i + w]) {
+            if (!seen[n] && isHole(n)) { seen[n] = 1; stack.push(n); }
+        }
+    }
+    if (count < w * h * 0.05) return null; // too small to be a screen
+
+    // Grow the mask by 2px so the screenshot runs slightly under the frame and
+    // the bezel's semi-transparent inner edge doesn't show background through.
+    let grown = seen;
+    for (let pass = 0; pass < 2; pass++) {
+        const next = grown.slice();
+        for (let y = Math.max(1, minY - pass - 1); y <= Math.min(h - 2, maxY + pass + 1); y++) {
+            for (let x = Math.max(1, minX - pass - 1); x <= Math.min(w - 2, maxX + pass + 1); x++) {
+                const i = y * w + x;
+                if (!grown[i] && (grown[i - 1] || grown[i + 1] || grown[i - w] || grown[i + w])) next[i] = 1;
+            }
+        }
+        grown = next;
+    }
+    const mask = document.createElement('canvas');
+    mask.width = w; mask.height = h;
+    const mctx = mask.getContext('2d');
+    const maskData = mctx.createImageData(w, h);
+    for (let i = 0; i < grown.length; i++) {
+        if (grown[i]) maskData.data[i * 4 + 3] = 255;
+    }
+    mctx.putImageData(maskData, 0, 0);
+
+    return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1, mask };
+}
+
+// Draws screenshot + bezel. Returns false (caller draws the plain screenshot)
+// when no bezel is set or it isn't decoded yet.
+function drawBezelScreenshot(context, dims, img, settings) {
+    const bezel = getBezel(settings.bezel?.src);
+    if (!bezel?.ready) return false;
+    const bImg = bezel.img;
+    const scr = bezel.screen;
+    const scale = settings.scale / 100;
+
+    // Size by width; only the screen area has to fit the canvas height, so
+    // bands/cases may run off the edge (like a phone bleeding off the bottom)
+    let bezelWidth = dims.width * scale;
+    let k = bezelWidth / bImg.naturalWidth;
+    if (scr.height * k > dims.height * scale) {
+        k = (dims.height * scale) / scr.height;
+        bezelWidth = bImg.naturalWidth * k;
+    }
+    const bezelHeight = bImg.naturalHeight * k;
+
+    const moveX = Math.max(dims.width - bezelWidth, dims.width * 0.15);
+    const moveY = Math.max(dims.height - bezelHeight, dims.height * 0.15);
+    const x = (dims.width - bezelWidth) / 2 + (settings.x / 100 - 0.5) * moveX;
+    const y = (dims.height - bezelHeight) / 2 + (settings.y / 100 - 0.5) * moveY;
+    const centerX = x + bezelWidth / 2;
+    const centerY = y + bezelHeight / 2;
+
+    context.save();
+    context.translate(centerX, centerY);
+    if (settings.rotation) context.rotate(settings.rotation * Math.PI / 180);
+    if (settings.perspective) context.transform(1, settings.perspective * 0.01, 0, 1, 0, 0);
+    context.translate(-centerX, -centerY);
+
+    // Shadow follows the device outline (alpha of the bezel PNG)
+    if (settings.shadow?.enabled) {
+        context.save();
+        context.shadowColor = hexToRgba(settings.shadow.color, settings.shadow.opacity / 100);
+        context.shadowBlur = settings.shadow.blur;
+        context.shadowOffsetX = settings.shadow.x;
+        context.shadowOffsetY = settings.shadow.y;
+        context.drawImage(bImg, x, y, bezelWidth, bezelHeight);
+        context.restore();
+    }
+
+    // Screenshot fills the screen area (cover), cut to the exact screen shape
+    // via the mask, composed off-screen at output resolution; bezel on top.
+    const layerW = Math.max(1, Math.ceil(bezelWidth));
+    const layerH = Math.max(1, Math.ceil(bezelHeight));
+    const layer = document.createElement('canvas');
+    layer.width = layerW; layer.height = layerH;
+    const lctx = layer.getContext('2d');
+    const bleed = 2 * k + 1;
+    const sx = scr.x * k - bleed, sy = scr.y * k - bleed;
+    const sw = scr.width * k + 2 * bleed, sh = scr.height * k + 2 * bleed;
+    const cover = Math.max(sw / img.width, sh / img.height);
+    const dw = img.width * cover, dh = img.height * cover;
+    lctx.drawImage(img, sx + (sw - dw) / 2, sy + (sh - dh) / 2, dw, dh);
+    lctx.globalCompositeOperation = 'destination-in';
+    lctx.drawImage(scr.mask, 0, 0, layerW, layerH);
+    context.drawImage(layer, x, y, layerW, layerH);
+    context.drawImage(bImg, x, y, bezelWidth, bezelHeight);
+
+    context.restore();
+    return true;
+}
+
+function updateBezelUI(ss) {
+    const bezel = ss?.bezel;
+    const preview = document.getElementById('bezel-preview');
+    if (!preview) return;
+    preview.style.display = bezel?.src ? 'block' : 'none';
+    if (bezel?.src) {
+        preview.src = bezel.src;
+        preview.title = bezel.name || '';
+    } else {
+        preview.removeAttribute('src');
+    }
+    document.getElementById('bezel-remove-btn').style.display = bezel?.src ? '' : 'none';
+    document.getElementById('bezel-upload-btn').textContent = bezel?.src ? 'Replace…' : 'Upload PNG…';
+}
+
 function drawScreenshotToContext(context, dims, img, settings) {
     if (!img) return;
+    if (drawBezelScreenshot(context, dims, img, settings)) return;
 
     const scale = settings.scale / 100;
     let imgWidth = dims.width * scale;
@@ -7770,6 +7987,7 @@ function drawScreenshot() {
     if (!img) return;
 
     const settings = getScreenshotSettings();
+    if (drawBezelScreenshot(ctx, dims, img, settings)) return;
     const scale = settings.scale / 100;
 
     // Calculate scaled dimensions
