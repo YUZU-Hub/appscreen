@@ -14,7 +14,7 @@ A free, open-source tool for creating beautiful App Store screenshots with custo
 ## Features
 
 ### Output & Export
-- **Multiple Output Sizes**: iPhone 6.9", 6.7", 6.5", 5.5" and iPad 12.9", 11" App Store requirements, plus custom sizes
+- **Multiple Output Sizes**: iPhone 6.9", 6.7", 6.5", 5.5", iPad 12.9", 11" and all Apple Watch App Store sizes (Ultra 3/4 422×514 … Series 1–3 312×390), plus custom sizes
 - **Batch Export**: Export all screenshots at once as a ZIP file
 - **Per-Screenshot Settings**: Each screenshot can have its own background, device settings, and text
 
@@ -31,6 +31,8 @@ A free, open-source tool for creating beautiful App Store screenshots with custo
 - **Position Presets**: Centered, bleed, tilt left/right, perspective, and more
 - **Shadow Effects**: Customizable drop shadows with color, blur, opacity, and offset
 - **Border Effects**: Add borders around screenshots with adjustable width and opacity
+- **Device Bezels**: Upload a device PNG with a transparent screen (e.g. an Apple Watch or iPhone bezel from [Apple Design Resources](https://developer.apple.com/design/resources/)); the screen area is detected automatically and the screenshot is placed inside. Bezels are not bundled because of their license.
+- **Apple Watch**: Watch screenshots are recognised by their exact screen size on upload
 
 ### Text Overlays
 - **Headlines & Subheadlines**: Separate controls with enable/disable toggles
