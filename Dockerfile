@@ -11,12 +11,9 @@ RUN rm -rf /usr/share/nginx/html/*
 
 # Copy application files
 COPY index.html /usr/share/nginx/html/
-COPY app.js /usr/share/nginx/html/
 COPY styles.css /usr/share/nginx/html/
-COPY three-renderer.js /usr/share/nginx/html/
-COPY language-utils.js /usr/share/nginx/html/
-COPY magical-titles.js /usr/share/nginx/html/
-COPY llm.js /usr/share/nginx/html/
+# All top-level scripts (listing them one by one missed lucide-icons.js)
+COPY *.js /usr/share/nginx/html/
 
 # Copy assets
 COPY models/ /usr/share/nginx/html/models/
