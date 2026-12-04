@@ -99,6 +99,18 @@ const state = {
 
 const baseTextDefaults = JSON.parse(JSON.stringify(state.defaults.text));
 
+// crypto.randomUUID() only exists in secure contexts (HTTPS or localhost).
+// When the app is self-hosted over plain HTTP in a LAN it is undefined, so
+// fall back to an RFC 4122 v4 UUID built from crypto.getRandomValues().
+function generateId() {
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40; // version 4
+    b[8] = (b[8] & 0x3f) | 0x80; // variant 10xx
+    const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 // Runtime-only state (not persisted)
 let selectedElementId = null;
 let selectedPopoutId = null;
@@ -269,7 +281,7 @@ function addPopout() {
     if (!img) return;
     if (!screenshot.popouts) screenshot.popouts = [];
     const p = {
-        id: crypto.randomUUID(),
+        id: generateId(),
         cropX: 25, cropY: 25, cropWidth: 30, cropHeight: 30,
         x: 70, y: 30,
         width: 30,
@@ -313,7 +325,7 @@ function addGraphicElement(img, src, name) {
     if (!screenshot) return;
     if (!screenshot.elements) screenshot.elements = [];
     const el = {
-        id: crypto.randomUUID(),
+        id: generateId(),
         type: 'graphic',
         x: 50, y: 50,
         width: 20,
@@ -345,7 +357,7 @@ function addTextElement() {
     if (!screenshot) return;
     if (!screenshot.elements) screenshot.elements = [];
     const el = {
-        id: crypto.randomUUID(),
+        id: generateId(),
         type: 'text',
         x: 50, y: 50,
         width: 40,
@@ -420,7 +432,7 @@ function addEmojiElement(emoji, name) {
     if (!screenshot) return;
     if (!screenshot.elements) screenshot.elements = [];
     const el = {
-        id: crypto.randomUUID(),
+        id: generateId(),
         type: 'emoji',
         x: 50, y: 50,
         width: 15,
@@ -453,7 +465,7 @@ async function addIconElement(iconName) {
     if (!screenshot) return;
     if (!screenshot.elements) screenshot.elements = [];
     const el = {
-        id: crypto.randomUUID(),
+        id: generateId(),
         type: 'icon',
         x: 50, y: 50,
         width: 15,
@@ -6606,7 +6618,7 @@ function transferStyle(sourceIndex, targetIndex) {
         } else if (el.type === 'icon' && el.image) {
             copy.image = el.image;
         }
-        copy.id = crypto.randomUUID();
+        copy.id = generateId();
         return copy;
     });
 
@@ -6667,7 +6679,7 @@ function applyStyleToAll() {
             if (el.type === 'graphic' && el.image) {
                 copy.image = el.image;
             }
-            copy.id = crypto.randomUUID();
+            copy.id = generateId();
             return copy;
         });
 
