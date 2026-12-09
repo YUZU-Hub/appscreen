@@ -39,7 +39,7 @@ Open `http://localhost:8000` in browser. Opening `index.html` directly from file
 - `index.html` - UI structure with modals for settings, about, project management, translations, and language selection
 - `styles.css` - Dark theme styling, responsive layout with CSS Grid (3-column: left sidebar, canvas, right sidebar)
 - `app.js` - All application logic (~4400 lines)
-- `three-renderer.js` - Three.js 3D rendering for iPhone mockups (~1000 lines)
+- `three-renderer.js` - Three.js 3D rendering for iPhone and Samsung device mockups
 - `language-utils.js` - Language detection, localized image management, and translation dialogs (~500 lines)
 
 **Key patterns in app.js:**
@@ -58,9 +58,9 @@ Open `http://localhost:8000` in browser. Opening `index.html` directly from file
 4. `drawNoise()` - optional noise texture overlay
 
 **3D rendering (in three-renderer.js):**
-- Uses Three.js with GLTFLoader for iPhone 15 Pro Max model
+- Uses Three.js with GLTFLoader for the iPhone 15 Pro Max and Samsung Galaxy S25 Ultra models
 - `initThreeJS()` - initializes scene, camera, renderer, and lights
-- `loadPhoneModel()` - loads the 3D iPhone model from `models/iphone-15-pro-max.glb`
+- `loadPhoneModel()` - loads the selected device model from `models/`
 - `renderThreeJSToCanvas()` - renders 3D scene to export canvas with full resolution
 - `renderThreeJSForScreenshot()` - renders 3D for specific screenshot (side previews)
 - Drag-to-rotate interaction on the 3D preview canvas
@@ -109,6 +109,6 @@ Open `http://localhost:8000` in browser. Opening `index.html` directly from file
 ## External Dependencies
 
 - **Three.js** (r128) - 3D rendering for device mockups
-- **GLTFLoader** - loads iPhone 3D model
+- **GLTFLoader** - loads the selected device model
 - **JSZip** - creates ZIP files for batch export
 - **Google Fonts API** - font picker with 1500+ fonts
